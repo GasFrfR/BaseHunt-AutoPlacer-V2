@@ -12,7 +12,6 @@ import com.sk89q.worldedit.function.operation.Operations;
 import com.sk89q.worldedit.math.BlockVector3;
 import com.sk89q.worldedit.session.ClipboardHolder;
 import org.bukkit.Bukkit;
-import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.command.Command;
@@ -32,8 +31,10 @@ import java.util.Map;
 import java.util.Random;
 
 public final class BaseHuntAutoPlacer extends JavaPlugin {
+
     private final Random random = new Random();
     private final List<Placed> placed = new ArrayList<>();
+
     private BukkitTask placementTask;
     private int remaining;
     private int radius;
@@ -44,6 +45,9 @@ public final class BaseHuntAutoPlacer extends JavaPlugin {
     private static final int MAX_SPACING = 75;
     private static final int MAX_LOCATION_ATTEMPTS = 250;
 
+    private static final int MAX_SCHEMATIC_WIDTH = 128;
+    private static final int MAX_SCHEMATIC_DEPTH = 128;
+
     private static final class Placed {
         final String world;
         final double centerX;
@@ -51,23 +55,25 @@ public final class BaseHuntAutoPlacer extends JavaPlugin {
         final int width;
         final int depth;
 
-        Placed(String world, double centerX, double centerZ, int width, int depth) {
+        Placed(String world, double centerX, double centerZ,
+               int width, int depth) {
             this.world = world;
             this.centerX = centerX;
             this.centerZ = centerZ;
             this.width = width;
             this.depth = depth;
-if (width > getConfig().getInt("maximum-schematic-width", 128)
-        || depth > getConfig().getInt("maximum-schematic-depth", 128)) {
-
+        }
+    }
 
     @Override
     public void onEnable() {
         saveDefaultConfig();
+
         placementsFile = new File(getDataFolder(), "placements.yml");
         loadPlacements();
-        getLogger().info("BaseHuntAutoPlacer enabled. Loaded " + placed.size()
-                + " saved placement records. Use /stashgen status.");
+
+        getLogger().info("BaseHuntAutoPlacer enabled. Loaded "
+                + placed.size() + " saved placement records.");
     }
 
     @Override
@@ -77,8 +83,12 @@ if (width > getConfig().getInt("maximum-schematic-width", 128)
     }
 
     @Override
-    public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
-        if (!command.getName().equalsIgnoreCase("stashgen")) return false;
+    public boolean onCommand(CommandSender sender, Command command,
+                             String label, String[] args) {
+
+        if (!command.getName().equalsIgnoreCase("stashgen")) {
+            return false;
+        }
 
         if (args.length == 0 || args[0].equalsIgnoreCase("status")) {
             sender.sendMessage("§eBaseHunt AutoPlacer: "
@@ -95,244 +105,466 @@ if (width > getConfig().getInt("maximum-schematic-width", 128)
         }
 
         if (args[0].equalsIgnoreCase("start")) {
+
             if (placementTask != null) {
-                sender.sendMessage("§cPlacement is already running. Use /stashgen stop first.");
+                sender.sendMessage("§cPlacement is already running.");
                 return true;
             }
 
             int count = 20;
             radius = getConfig().getInt("default-radius", 2500);
+
             try {
-                if (args.length >= 2) count = Integer.parseInt(args[1]);
-                if (args.length >= 3) radius = Integer.parseInt(args[2]);
+                if (args.length >= 2) {
+                    count = Integer.parseInt(args[1]);
+                }
+
+                if (args.length >= 3) {
+                    radius = Integer.parseInt(args[2]);
+                }
+
             } catch (NumberFormatException exception) {
                 sender.sendMessage("§cUsage: /stashgen start [count] [radius]");
                 return true;
             }
 
-            int max = getConfig().getInt("maximum-structures-per-run", 100);
+            int max = getConfig().getInt(
+                    "maximum-structures-per-run", 100);
+
             remaining = Math.max(1, Math.min(count, max));
             radius = Math.max(100, radius);
+
             schematics = findSchematics();
 
             if (schematics.isEmpty()) {
-                sender.sendMessage("§cNo .schem files found in plugins/WorldEdit/schematics.");
+                sender.sendMessage("§cNo .schem files found!");
                 return true;
             }
 
-            sender.sendMessage("§aStarting placement of " + remaining + " structures. Found "
-                    + schematics.size() + " schematics. New nearby placements target "
-                    + MIN_SPACING + "-" + MAX_SPACING + " blocks apart.");
-            long delay = Math.max(20, getConfig().getLong("paste-delay-ticks", 100));
-            placementTask = Bukkit.getScheduler().runTaskTimer(this, () -> placeOne(sender), 1L, delay);
+            sender.sendMessage("§aStarting placement of "
+                    + remaining + " structures.");
+
+            sender.sendMessage("§aFound " + schematics.size()
+                    + " schematics.");
+
+            sender.sendMessage("§aSpacing target: 50-75 blocks.");
+
+            long delay = Math.max(
+                    20,
+                    getConfig().getLong("paste-delay-ticks", 100)
+            );
+
+            placementTask = Bukkit.getScheduler().runTaskTimer(
+                    this,
+                    () -> placeOne(sender),
+                    1L,
+                    delay
+            );
+
             return true;
         }
 
-        sender.sendMessage("§eUsage: /stashgen <start [count] [radius]|stop|status>");
+        sender.sendMessage(
+                "§eUsage: /stashgen <start [count] [radius]|stop|status>"
+        );
+
         return true;
     }
 
     private void placeOne(CommandSender sender) {
+
         if (remaining <= 0) {
             stopPlacement();
-            sender.sendMessage("§aFinished placing requested structures.");
+            sender.sendMessage("§aFinished placing structures.");
             return;
         }
 
         if (Bukkit.getWorlds().isEmpty()) {
             stopPlacement();
-            sender.sendMessage("§cNo loaded Minecraft world was found.");
+            sender.sendMessage("§cNo loaded world found.");
             return;
         }
 
         World world = Bukkit.getWorlds().get(0);
-        File schematicFile = schematics.get(random.nextInt(schematics.size()));
+
+        File schematicFile =
+                schematics.get(random.nextInt(schematics.size()));
 
         try {
+
             Clipboard clipboard = loadClipboard(schematicFile);
-            BlockVector3 min = clipboard.getRegion().getMinimumPoint();
-            BlockVector3 max = clipboard.getRegion().getMaximumPoint();
+
+            BlockVector3 min =
+                    clipboard.getRegion().getMinimumPoint();
+
+            BlockVector3 max =
+                    clipboard.getRegion().getMaximumPoint();
+
             int width = max.getX() - min.getX() + 1;
             int height = max.getY() - min.getY() + 1;
             int depth = max.getZ() - min.getZ() + 1;
 
-            if (width > getConfig().getInt("maximum-schematic-width", 48)
-                    || depth > getConfig().getInt("maximum-schematic-depth", 48)) {
-                getLogger().warning("Skipped oversized schematic: " + schematicFile.getName());
+            // Maximum schematic size: 128 x 128 blocks.
+            if (width > MAX_SCHEMATIC_WIDTH
+                    || depth > MAX_SCHEMATIC_DEPTH) {
+
+                getLogger().warning(
+                        "Skipped oversized schematic ("
+                                + width + "x" + height + "x" + depth
+                                + "): " + schematicFile.getName()
+                );
+
                 remaining--;
                 return;
             }
 
-            int[] candidate = findCandidate(world, width, depth);
+            int[] candidate =
+                    findCandidate(world, width, depth);
+
             if (candidate == null) {
-                sender.sendMessage("§cCould not find a safe, correctly spaced location for "
-                        + schematicFile.getName() + ". No structure was pasted.");
+                sender.sendMessage(
+                        "§cCould not find a safe location for "
+                                + schematicFile.getName()
+                );
+
                 remaining--;
                 return;
             }
 
             int x = candidate[0];
             int z = candidate[1];
+
             int y = findSurfaceY(world, x, z);
 
-            if (y == Integer.MIN_VALUE || y + height >= world.getMaxHeight()) {
-                sender.sendMessage("§cSkipped unsafe terrain for " + schematicFile.getName());
+            if (y == Integer.MIN_VALUE
+                    || y + height >= world.getMaxHeight()) {
+
+                sender.sendMessage(
+                        "§cSkipped unsafe terrain for "
+                                + schematicFile.getName()
+                );
+
                 remaining--;
                 return;
             }
 
-            try (EditSession editSession = WorldEdit.getInstance()
-                    .newEditSession(BukkitAdapter.adapt(world))) {
+            try (EditSession editSession =
+                         WorldEdit.getInstance().newEditSession(
+                                 BukkitAdapter.adapt(world))) {
+
                 Operation operation = new ClipboardHolder(clipboard)
                         .createPaste(editSession)
                         .to(BlockVector3.at(x, y + 1, z))
                         .ignoreAirBlocks(false)
                         .build();
+
                 Operations.complete(operation);
             }
 
-            placed.add(new Placed(world.getName(), x + width / 2.0, z + depth / 2.0, width, depth));
+            placed.add(new Placed(
+                    world.getName(),
+                    x + width / 2.0,
+                    z + depth / 2.0,
+                    width,
+                    depth
+            ));
+
             savePlacements();
+
             remaining--;
-            sender.sendMessage("§aPlaced §f" + schematicFile.getName() + " §aat "
-                    + x + ", " + (y + 1) + ", " + z + ". Remaining: " + remaining);
+
+            sender.sendMessage(
+                    "§aPlaced §f" + schematicFile.getName()
+                            + " §aat " + x + ", " + (y + 1) + ", " + z
+                            + ". Remaining: " + remaining
+            );
+
         } catch (Exception exception) {
-            getLogger().severe("Could not paste " + schematicFile.getName() + ": " + exception.getMessage());
+
+            getLogger().severe(
+                    "Could not paste " + schematicFile.getName()
+                            + ": " + exception.getMessage()
+            );
+
             remaining--;
         }
     }
 
-    private int[] findCandidate(World world, int width, int depth) {
-        int safeRadius = getConfig().getInt("spawn-safe-radius", 350);
+    private int[] findCandidate(
+            World world, int width, int depth) {
 
-        for (int attempt = 0; attempt < MAX_LOCATION_ATTEMPTS; attempt++) {
+        int safeRadius =
+                getConfig().getInt("spawn-safe-radius", 350);
+
+        for (int attempt = 0;
+             attempt < MAX_LOCATION_ATTEMPTS;
+             attempt++) {
+
             int x;
             int z;
 
             if (placed.isEmpty()) {
+
                 x = random.nextInt(radius * 2 + 1) - radius;
                 z = random.nextInt(radius * 2 + 1) - radius;
+
             } else {
-                Placed parent = placed.get(random.nextInt(placed.size()));
-                double angle = random.nextDouble() * Math.PI * 2.0;
-                double distance = MIN_SPACING + random.nextDouble() * (MAX_SPACING - MIN_SPACING);
-                x = (int) Math.round(parent.centerX + Math.cos(angle) * distance - width / 2.0);
-                z = (int) Math.round(parent.centerZ + Math.sin(angle) * distance - depth / 2.0);
+
+                Placed parent =
+                        placed.get(random.nextInt(placed.size()));
+
+                double angle =
+                        random.nextDouble() * Math.PI * 2.0;
+
+                double distance =
+                        MIN_SPACING
+                                + random.nextDouble()
+                                * (MAX_SPACING - MIN_SPACING);
+
+                x = (int) Math.round(
+                        parent.centerX
+                                + Math.cos(angle) * distance
+                                - width / 2.0
+                );
+
+                z = (int) Math.round(
+                        parent.centerZ
+                                + Math.sin(angle) * distance
+                                - depth / 2.0
+                );
             }
 
-            if ((long) x * x + (long) z * z < (long) safeRadius * safeRadius) continue;
-            if (Math.abs(x) > radius || Math.abs(z) > radius) continue;
+            if ((long) x * x + (long) z * z
+                    < (long) safeRadius * safeRadius) {
+                continue;
+            }
 
-            double cx = x + width / 2.0;
-            double cz = z + depth / 2.0;
+            if (Math.abs(x) > radius
+                    || Math.abs(z) > radius) {
+                continue;
+            }
+
+            double centerX = x + width / 2.0;
+            double centerZ = z + depth / 2.0;
+
             boolean valid = true;
 
             for (Placed old : placed) {
-                if (!old.world.equals(world.getName())) continue;
 
-                double distance = Math.hypot(cx - old.centerX, cz - old.centerZ);
-                if (distance < MIN_SPACING || rectanglesOverlap(cx, cz, width, depth,
-                        old.centerX, old.centerZ, old.width, old.depth)) {
+                if (!old.world.equals(world.getName())) {
+                    continue;
+                }
+
+                double distance = Math.hypot(
+                        centerX - old.centerX,
+                        centerZ - old.centerZ
+                );
+
+                if (distance < MIN_SPACING
+                        || rectanglesOverlap(
+                                centerX, centerZ, width, depth,
+                                old.centerX, old.centerZ,
+                                old.width, old.depth)) {
+
                     valid = false;
                     break;
                 }
             }
 
-            if (valid) return new int[]{x, z};
+            if (valid) {
+                return new int[]{x, z};
+            }
         }
+
         return null;
     }
 
-    private boolean rectanglesOverlap(double ax, double az, int aw, int ad,
-                                      double bx, double bz, int bw, int bd) {
+    private boolean rectanglesOverlap(
+            double ax, double az, int aw, int ad,
+            double bx, double bz, int bw, int bd) {
+
         double aLeft = ax - aw / 2.0;
         double aRight = ax + aw / 2.0;
         double aTop = az - ad / 2.0;
         double aBottom = az + ad / 2.0;
+
         double bLeft = bx - bw / 2.0;
         double bRight = bx + bw / 2.0;
         double bTop = bz - bd / 2.0;
         double bBottom = bz + bd / 2.0;
-        return aLeft < bRight && aRight > bLeft && aTop < bBottom && aBottom > bTop;
+
+        return aLeft < bRight
+                && aRight > bLeft
+                && aTop < bBottom
+                && aBottom > bTop;
     }
 
     private int findSurfaceY(World world, int x, int z) {
+
         int highest = world.getHighestBlockYAt(x, z);
-        for (int y = highest; y > world.getMinHeight(); y--) {
-            Material type = world.getBlockAt(x, y, z).getType();
-            if (type == Material.WATER || type == Material.LAVA) return Integer.MIN_VALUE;
-            if (!type.isAir()) return y;
+
+        for (int y = highest;
+             y > world.getMinHeight();
+             y--) {
+
+            Material type =
+                    world.getBlockAt(x, y, z).getType();
+
+            if (type == Material.WATER
+                    || type == Material.LAVA) {
+
+                return Integer.MIN_VALUE;
+            }
+
+            if (!type.isAir()) {
+                return y;
+            }
         }
+
         return Integer.MIN_VALUE;
     }
 
-    private Clipboard loadClipboard(File file) throws IOException {
-        ClipboardFormat format = ClipboardFormats.findByFile(file);
-        if (format == null) throw new IOException("Unknown schematic format");
-        try (FileInputStream input = new FileInputStream(file);
-             ClipboardReader reader = format.getReader(input)) {
+    private Clipboard loadClipboard(File file)
+            throws IOException {
+
+        ClipboardFormat format =
+                ClipboardFormats.findByFile(file);
+
+        if (format == null) {
+            throw new IOException("Unknown schematic format");
+        }
+
+        try (FileInputStream input =
+                     new FileInputStream(file);
+             ClipboardReader reader =
+                     format.getReader(input)) {
+
             return reader.read();
         }
     }
 
     private List<File> findSchematics() {
-        File folder = new File("plugins/WorldEdit/schematics");
+
+        File folder =
+                new File("plugins/WorldEdit/schematics");
+
         List<File> found = new ArrayList<>();
+
         collectSchematics(folder, found);
+
         Collections.sort(found);
+
         return found;
     }
 
-    private void collectSchematics(File folder, List<File> found) {
-        if (!folder.exists() || !folder.isDirectory()) return;
+    private void collectSchematics(
+            File folder, List<File> found) {
+
+        if (!folder.exists() || !folder.isDirectory()) {
+            return;
+        }
+
         File[] entries = folder.listFiles();
-        if (entries == null) return;
+
+        if (entries == null) {
+            return;
+        }
+
         for (File entry : entries) {
-            if (entry.isDirectory()) collectSchematics(entry, found);
-            else if (entry.getName().toLowerCase().endsWith(".schem")) found.add(entry);
+
+            if (entry.isDirectory()) {
+
+                collectSchematics(entry, found);
+
+            } else if (entry.getName()
+                    .toLowerCase().endsWith(".schem")) {
+
+                found.add(entry);
+            }
         }
     }
 
     private void loadPlacements() {
+
         placed.clear();
-        if (placementsFile == null || !placementsFile.exists()) return;
-        YamlConfiguration yaml = YamlConfiguration.loadConfiguration(placementsFile);
-        for (Map<?, ?> row : yaml.getMapList("placements")) {
-            Object worldObj = row.get("world");
-            Object xObj = row.get("x");
-            Object zObj = row.get("z");
-            Object wObj = row.get("width");
-            Object dObj = row.get("depth");
-            if (worldObj == null || !(xObj instanceof Number) || !(zObj instanceof Number)
-                    || !(wObj instanceof Number) || !(dObj instanceof Number)) continue;
-            placed.add(new Placed(String.valueOf(worldObj),
-                    ((Number) xObj).doubleValue(), ((Number) zObj).doubleValue(),
-                    ((Number) wObj).intValue(), ((Number) dObj).intValue()));
+
+        if (placementsFile == null
+                || !placementsFile.exists()) {
+            return;
+        }
+
+        YamlConfiguration yaml =
+                YamlConfiguration.loadConfiguration(placementsFile);
+
+        for (Map<?, ?> row :
+                yaml.getMapList("placements")) {
+
+            Object worldObject = row.get("world");
+            Object xObject = row.get("x");
+            Object zObject = row.get("z");
+            Object widthObject = row.get("width");
+            Object depthObject = row.get("depth");
+
+            if (worldObject == null
+                    || !(xObject instanceof Number)
+                    || !(zObject instanceof Number)
+                    || !(widthObject instanceof Number)
+                    || !(depthObject instanceof Number)) {
+                continue;
+            }
+
+            placed.add(new Placed(
+                    String.valueOf(worldObject),
+                    ((Number) xObject).doubleValue(),
+                    ((Number) zObject).doubleValue(),
+                    ((Number) widthObject).intValue(),
+                    ((Number) depthObject).intValue()
+            ));
         }
     }
 
     private void savePlacements() {
-        if (placementsFile == null) return;
-        YamlConfiguration yaml = new YamlConfiguration();
-        List<Map<String, Object>> rows = new ArrayList<>();
-        for (Placed p : placed) {
-            Map<String, Object> row = new HashMap<>();
-            row.put("world", p.world);
-            row.put("x", p.centerX);
-            row.put("z", p.centerZ);
-            row.put("width", p.width);
-            row.put("depth", p.depth);
+
+        if (placementsFile == null) {
+            return;
+        }
+
+        YamlConfiguration yaml =
+                new YamlConfiguration();
+
+        List<Map<String, Object>> rows =
+                new ArrayList<>();
+
+        for (Placed placement : placed) {
+
+            Map<String, Object> row =
+                    new HashMap<>();
+
+            row.put("world", placement.world);
+            row.put("x", placement.centerX);
+            row.put("z", placement.centerZ);
+            row.put("width", placement.width);
+            row.put("depth", placement.depth);
+
             rows.add(row);
         }
+
         yaml.set("placements", rows);
+
         try {
             yaml.save(placementsFile);
+
         } catch (IOException exception) {
-            getLogger().severe("Could not save placements.yml: " + exception.getMessage());
+
+            getLogger().severe(
+                    "Could not save placements.yml: "
+                            + exception.getMessage()
+            );
         }
     }
 
     private void stopPlacement() {
+
         if (placementTask != null) {
             placementTask.cancel();
             placementTask = null;
