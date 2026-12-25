@@ -1,0 +1,13 @@
+name: BaseHuntAutoPlacer
+version: 1.0.0
+main: com.basehunt.autoplacer.BaseHuntAutoPlacer
+api-version: '1.21'
+depend: [WorldEdit]
+commands:
+  stashgen:
+    description: Generate schematic stashes around the world
+    usage: /stashgen <start|stop|status> [count] [radius]
+    permission: basehunt.stashgen
+permissions:
+  basehunt.stashgen:
+    default: op

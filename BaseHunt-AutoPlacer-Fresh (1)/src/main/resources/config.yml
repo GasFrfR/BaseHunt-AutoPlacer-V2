@@ -1,0 +1,10 @@
+# Schematic files are read from plugins/WorldEdit/schematics (including subfolders).
+# Back up your world before using automatic placement.
+minimum-spacing: 60
+maximum-spacing: 75
+default-radius: 2500
+spawn-safe-radius: 350
+maximum-structures-per-run: 100
+paste-delay-ticks: 100
+maximum-schematic-width: 48
+maximum-schematic-depth: 48
