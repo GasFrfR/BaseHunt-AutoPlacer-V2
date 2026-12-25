@@ -57,8 +57,9 @@ public final class BaseHuntAutoPlacer extends JavaPlugin {
             this.centerZ = centerZ;
             this.width = width;
             this.depth = depth;
-        }
-    }
+if (width > getConfig().getInt("maximum-schematic-width", 128)
+        || depth > getConfig().getInt("maximum-schematic-depth", 128)) {
+
 
     @Override
     public void onEnable() {
