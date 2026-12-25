@@ -17,6 +17,7 @@ import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
+import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
 
@@ -25,25 +26,53 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 
 public final class BaseHuntAutoPlacer extends JavaPlugin {
     private final Random random = new Random();
+    private final List<Placed> placed = new ArrayList<>();
     private BukkitTask placementTask;
     private int remaining;
     private int radius;
     private List<File> schematics = new ArrayList<>();
+    private File placementsFile;
+
+    private static final int MIN_SPACING = 50;
+    private static final int MAX_SPACING = 75;
+    private static final int MAX_LOCATION_ATTEMPTS = 250;
+
+    private static final class Placed {
+        final String world;
+        final double centerX;
+        final double centerZ;
+        final int width;
+        final int depth;
+
+        Placed(String world, double centerX, double centerZ, int width, int depth) {
+            this.world = world;
+            this.centerX = centerX;
+            this.centerZ = centerZ;
+            this.width = width;
+            this.depth = depth;
+        }
+    }
 
     @Override
     public void onEnable() {
         saveDefaultConfig();
-        getLogger().info("BaseHuntAutoPlacer enabled. Use /stashgen status.");
+        placementsFile = new File(getDataFolder(), "placements.yml");
+        loadPlacements();
+        getLogger().info("BaseHuntAutoPlacer enabled. Loaded " + placed.size()
+                + " saved placement records. Use /stashgen status.");
     }
 
     @Override
     public void onDisable() {
         stopPlacement();
+        savePlacements();
     }
 
     @Override
@@ -51,9 +80,10 @@ public final class BaseHuntAutoPlacer extends JavaPlugin {
         if (!command.getName().equalsIgnoreCase("stashgen")) return false;
 
         if (args.length == 0 || args[0].equalsIgnoreCase("status")) {
-            sender.sendMessage("§eBaseHunt AutoPlacer: " +
-                    (placementTask == null ? "§cStopped" : "§aRunning") +
-                    "§e. Remaining this run: §f" + remaining);
+            sender.sendMessage("§eBaseHunt AutoPlacer: "
+                    + (placementTask == null ? "§cStopped" : "§aRunning")
+                    + "§e. Remaining this run: §f" + remaining
+                    + "§e. Saved placements: §f" + placed.size());
             return true;
         }
 
@@ -68,6 +98,7 @@ public final class BaseHuntAutoPlacer extends JavaPlugin {
                 sender.sendMessage("§cPlacement is already running. Use /stashgen stop first.");
                 return true;
             }
+
             int count = 20;
             radius = getConfig().getInt("default-radius", 2500);
             try {
@@ -77,16 +108,20 @@ public final class BaseHuntAutoPlacer extends JavaPlugin {
                 sender.sendMessage("§cUsage: /stashgen start [count] [radius]");
                 return true;
             }
+
             int max = getConfig().getInt("maximum-structures-per-run", 100);
             remaining = Math.max(1, Math.min(count, max));
             radius = Math.max(100, radius);
             schematics = findSchematics();
+
             if (schematics.isEmpty()) {
                 sender.sendMessage("§cNo .schem files found in plugins/WorldEdit/schematics.");
                 return true;
             }
-            sender.sendMessage("§aStarting placement of " + remaining + " structures. Found " +
-                    schematics.size() + " schematics.");
+
+            sender.sendMessage("§aStarting placement of " + remaining + " structures. Found "
+                    + schematics.size() + " schematics. New nearby placements target "
+                    + MIN_SPACING + "-" + MAX_SPACING + " blocks apart.");
             long delay = Math.max(20, getConfig().getLong("paste-delay-ticks", 100));
             placementTask = Bukkit.getScheduler().runTaskTimer(this, () -> placeOne(sender), 1L, delay);
             return true;
@@ -103,8 +138,15 @@ public final class BaseHuntAutoPlacer extends JavaPlugin {
             return;
         }
 
+        if (Bukkit.getWorlds().isEmpty()) {
+            stopPlacement();
+            sender.sendMessage("§cNo loaded Minecraft world was found.");
+            return;
+        }
+
         World world = Bukkit.getWorlds().get(0);
         File schematicFile = schematics.get(random.nextInt(schematics.size()));
+
         try {
             Clipboard clipboard = loadClipboard(schematicFile);
             BlockVector3 min = clipboard.getRegion().getMinimumPoint();
@@ -120,22 +162,24 @@ public final class BaseHuntAutoPlacer extends JavaPlugin {
                 return;
             }
 
-            int x;
-            int z;
-            int safeRadius = getConfig().getInt("spawn-safe-radius", 350);
-            do {
-                x = random.nextInt(radius * 2 + 1) - radius;
-                z = random.nextInt(radius * 2 + 1) - radius;
-            } while ((long) x * x + (long) z * z < (long) safeRadius * safeRadius);
-
-            int y = findSurfaceY(world, x, z);
-            if (y == Integer.MIN_VALUE || y + height >= world.getMaxHeight()) {
-                getLogger().warning("No safe surface found for " + schematicFile.getName());
+            int[] candidate = findCandidate(world, width, depth);
+            if (candidate == null) {
+                sender.sendMessage("§cCould not find a safe, correctly spaced location for "
+                        + schematicFile.getName() + ". No structure was pasted.");
                 remaining--;
                 return;
             }
 
-            Location pasteLocation = new Location(world, x, y + 1, z);
+            int x = candidate[0];
+            int z = candidate[1];
+            int y = findSurfaceY(world, x, z);
+
+            if (y == Integer.MIN_VALUE || y + height >= world.getMaxHeight()) {
+                sender.sendMessage("§cSkipped unsafe terrain for " + schematicFile.getName());
+                remaining--;
+                return;
+            }
+
             try (EditSession editSession = WorldEdit.getInstance()
                     .newEditSession(BukkitAdapter.adapt(world))) {
                 Operation operation = new ClipboardHolder(clipboard)
@@ -146,13 +190,69 @@ public final class BaseHuntAutoPlacer extends JavaPlugin {
                 Operations.complete(operation);
             }
 
+            placed.add(new Placed(world.getName(), x + width / 2.0, z + depth / 2.0, width, depth));
+            savePlacements();
             remaining--;
-            sender.sendMessage("§aPlaced §f" + schematicFile.getName() + " §aat " +
-                    x + ", " + (y + 1) + ", " + z + ". Remaining: " + remaining);
+            sender.sendMessage("§aPlaced §f" + schematicFile.getName() + " §aat "
+                    + x + ", " + (y + 1) + ", " + z + ". Remaining: " + remaining);
         } catch (Exception exception) {
             getLogger().severe("Could not paste " + schematicFile.getName() + ": " + exception.getMessage());
             remaining--;
         }
+    }
+
+    private int[] findCandidate(World world, int width, int depth) {
+        int safeRadius = getConfig().getInt("spawn-safe-radius", 350);
+
+        for (int attempt = 0; attempt < MAX_LOCATION_ATTEMPTS; attempt++) {
+            int x;
+            int z;
+
+            if (placed.isEmpty()) {
+                x = random.nextInt(radius * 2 + 1) - radius;
+                z = random.nextInt(radius * 2 + 1) - radius;
+            } else {
+                Placed parent = placed.get(random.nextInt(placed.size()));
+                double angle = random.nextDouble() * Math.PI * 2.0;
+                double distance = MIN_SPACING + random.nextDouble() * (MAX_SPACING - MIN_SPACING);
+                x = (int) Math.round(parent.centerX + Math.cos(angle) * distance - width / 2.0);
+                z = (int) Math.round(parent.centerZ + Math.sin(angle) * distance - depth / 2.0);
+            }
+
+            if ((long) x * x + (long) z * z < (long) safeRadius * safeRadius) continue;
+            if (Math.abs(x) > radius || Math.abs(z) > radius) continue;
+
+            double cx = x + width / 2.0;
+            double cz = z + depth / 2.0;
+            boolean valid = true;
+
+            for (Placed old : placed) {
+                if (!old.world.equals(world.getName())) continue;
+
+                double distance = Math.hypot(cx - old.centerX, cz - old.centerZ);
+                if (distance < MIN_SPACING || rectanglesOverlap(cx, cz, width, depth,
+                        old.centerX, old.centerZ, old.width, old.depth)) {
+                    valid = false;
+                    break;
+                }
+            }
+
+            if (valid) return new int[]{x, z};
+        }
+        return null;
+    }
+
+    private boolean rectanglesOverlap(double ax, double az, int aw, int ad,
+                                      double bx, double bz, int bw, int bd) {
+        double aLeft = ax - aw / 2.0;
+        double aRight = ax + aw / 2.0;
+        double aTop = az - ad / 2.0;
+        double aBottom = az + ad / 2.0;
+        double bLeft = bx - bw / 2.0;
+        double bRight = bx + bw / 2.0;
+        double bTop = bz - bd / 2.0;
+        double bBottom = bz + bd / 2.0;
+        return aLeft < bRight && aRight > bLeft && aTop < bBottom && aBottom > bTop;
     }
 
     private int findSurfaceY(World world, int x, int z) {
@@ -160,9 +260,7 @@ public final class BaseHuntAutoPlacer extends JavaPlugin {
         for (int y = highest; y > world.getMinHeight(); y--) {
             Material type = world.getBlockAt(x, y, z).getType();
             if (type == Material.WATER || type == Material.LAVA) return Integer.MIN_VALUE;
-            if (!type.isAir() && type != Material.WATER && type != Material.LAVA) {
-                return y;
-            }
+            if (!type.isAir()) return y;
         }
         return Integer.MIN_VALUE;
     }
@@ -189,11 +287,47 @@ public final class BaseHuntAutoPlacer extends JavaPlugin {
         File[] entries = folder.listFiles();
         if (entries == null) return;
         for (File entry : entries) {
-            if (entry.isDirectory()) {
-                collectSchematics(entry, found);
-            } else if (entry.getName().toLowerCase().endsWith(".schem")) {
-                found.add(entry);
-            }
+            if (entry.isDirectory()) collectSchematics(entry, found);
+            else if (entry.getName().toLowerCase().endsWith(".schem")) found.add(entry);
+        }
+    }
+
+    private void loadPlacements() {
+        placed.clear();
+        if (placementsFile == null || !placementsFile.exists()) return;
+        YamlConfiguration yaml = YamlConfiguration.loadConfiguration(placementsFile);
+        for (Map<?, ?> row : yaml.getMapList("placements")) {
+            Object worldObj = row.get("world");
+            Object xObj = row.get("x");
+            Object zObj = row.get("z");
+            Object wObj = row.get("width");
+            Object dObj = row.get("depth");
+            if (worldObj == null || !(xObj instanceof Number) || !(zObj instanceof Number)
+                    || !(wObj instanceof Number) || !(dObj instanceof Number)) continue;
+            placed.add(new Placed(String.valueOf(worldObj),
+                    ((Number) xObj).doubleValue(), ((Number) zObj).doubleValue(),
+                    ((Number) wObj).intValue(), ((Number) dObj).intValue()));
+        }
+    }
+
+    private void savePlacements() {
+        if (placementsFile == null) return;
+        YamlConfiguration yaml = new YamlConfiguration();
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Placed p : placed) {
+            Map<String, Object> row = new HashMap<>();
+            row.put("world", p.world);
+            row.put("x", p.centerX);
+            row.put("z", p.centerZ);
+            row.put("width", p.width);
+            row.put("depth", p.depth);
+            rows.add(row);
+        }
+        yaml.set("placements", rows);
+        try {
+            yaml.save(placementsFile);
+        } catch (IOException exception) {
+            getLogger().severe("Could not save placements.yml: " + exception.getMessage());
         }
     }
 
